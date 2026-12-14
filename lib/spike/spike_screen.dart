@@ -14,17 +14,20 @@ typedef DetectorFactory = KeywordDetector Function(
   List<KeywordSpec> keywords,
   double threshold,
   double boost,
+  bool useVad,
 );
 
 KeywordDetector _sherpaFactory(
   List<KeywordSpec> keywords,
   double threshold,
   double boost,
+  bool useVad,
 ) =>
     SherpaKeywordDetector(
       keywords: keywords,
       threshold: threshold,
       boost: boost,
+      useVad: useVad,
     );
 
 /// Task 0.1: a bare screen that shows every keyword the phone hears.
@@ -50,6 +53,7 @@ class _SpikeScreenState extends State<SpikeScreen> {
   final Set<String> _selected = {'TAXI', 'PIZZA', 'UNDO'};
   double _threshold = 0.25;
   double _boost = 1.0;
+  bool _useVad = true;
 
   KeywordDetector? _detector;
   StreamSubscription<KeywordEvent>? _sub;
@@ -69,7 +73,7 @@ class _SpikeScreenState extends State<SpikeScreen> {
       _error = null;
     });
     try {
-      final detector = widget.detectorFactory(_keywords, _threshold, _boost);
+      final detector = widget.detectorFactory(_keywords, _threshold, _boost, _useVad);
       _sub = detector.events.listen(_onKeyword);
       await detector.start();
       _detector = detector;
@@ -168,6 +172,13 @@ class _SpikeScreenState extends State<SpikeScreen> {
             min: 0.5,
             max: 3.0,
             onChanged: _listening ? null : (v) => setState(() => _boost = v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Listen per phrase'),
+            subtitle: const Text('Checks each shout separately; off = one long stream'),
+            value: _useVad,
+            onChanged: _listening ? null : (v) => setState(() => _useVad = v),
           ),
           const SizedBox(height: 16),
           FilledButton.icon(

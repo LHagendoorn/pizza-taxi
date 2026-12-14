@@ -10,7 +10,7 @@ Usage:
 labels.csv has one line per shouted keyword: `seconds,KEYWORD`, for example
 `12.4,TAXI`. Lines starting with # are ignored. Times can be rough: a
 detection counts as a hit if it is within --tolerance seconds after the label
-(default 2.0; the detector fires at the end of the word).
+(default 2.5; the detector fires at the end of the word or phrase).
 
 Output per threshold: hits, misses and false detections per keyword, plus
 false detections per 10 minutes of audio.
@@ -60,8 +60,8 @@ def keywords_file(words, out):
     return out
 
 
-def detect(audio, kw_path, threshold, boost):
-    spotter = sherpa_onnx.KeywordSpotter(
+def make_spotter(kw_path, threshold, boost):
+    return sherpa_onnx.KeywordSpotter(
         tokens=str(KWS / "tokens.txt"),
         encoder=str(KWS / "encoder.int8.onnx"),
         decoder=str(KWS / "decoder.int8.onnx"),
@@ -69,8 +69,13 @@ def detect(audio, kw_path, threshold, boost):
         keywords_file=str(kw_path),
         keywords_threshold=threshold,
         keywords_score=boost,
-        num_threads=1,
+        num_threads=2,
     )
+
+
+def detect(audio, kw_path, threshold, boost):
+    """One long stream, like the app with 'listen per phrase' off."""
+    spotter = make_spotter(kw_path, threshold, boost)
     stream = spotter.create_stream()
     hits = []
     chunk = SR // 10  # 100 ms, like the app's microphone chunks
@@ -83,6 +88,44 @@ def detect(audio, kw_path, threshold, boost):
                 hits.append(((start + chunk) / SR, kw))
                 spotter.reset_stream(stream)
     return hits
+
+
+def detect_vad(audio, kw_path, threshold, boost):
+    """A fresh, padded stream per speech segment, like the app's default."""
+    spotter = make_spotter(kw_path, threshold, boost)
+    cfg = sherpa_onnx.VadModelConfig()
+    cfg.silero_vad.model = str(KWS / "silero_vad.onnx")
+    cfg.silero_vad.min_silence_duration = 0.25
+    cfg.silero_vad.min_speech_duration = 0.1
+    cfg.silero_vad.max_speech_duration = 5.0
+    cfg.sample_rate = SR
+    vad = sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
+    pad_before, pad_after = np.zeros(SR // 2, np.float32), np.zeros(SR, np.float32)
+    hits = []
+
+    def spot(seg):
+        x = np.asarray(seg.samples, np.float32)
+        end = (seg.start + len(x)) / SR
+        stream = spotter.create_stream()
+        stream.accept_waveform(SR, np.concatenate([pad_before, x, pad_after]))
+        stream.input_finished()
+        while spotter.is_ready(stream):
+            spotter.decode_stream(stream)
+            kw = spotter.get_result(stream)
+            if kw:
+                hits.append((end, kw))
+                spotter.reset_stream(stream)
+
+    for start in range(0, len(audio) - 511, 512):
+        vad.accept_waveform(audio[start:start + 512])
+        while not vad.empty():
+            spot(vad.front)
+            vad.pop()
+    vad.flush()
+    while not vad.empty():
+        spot(vad.front)
+        vad.pop()
+    return sorted(hits)
 
 
 def debounce(detections, window):
@@ -119,8 +162,10 @@ def main(argv=None):
     p.add_argument("--keywords", nargs="+", required=True)
     p.add_argument("--thresholds", nargs="+", type=float, default=[0.1, 0.15, 0.2, 0.25, 0.3])
     p.add_argument("--boost", type=float, default=1.0)
-    p.add_argument("--tolerance", type=float, default=2.0)
+    p.add_argument("--tolerance", type=float, default=2.5)
     p.add_argument("--debounce", type=float, default=1.5)
+    p.add_argument("--mode", choices=["vad", "stream"], default="vad",
+                   help="vad: per speech segment (app default); stream: one long stream")
     p.add_argument("--max-false-per-10min", type=float, default=None,
                    help="exit with an error if the best threshold has more false detections than this")
     p.add_argument("--min-recall", type=float, default=None,
@@ -133,10 +178,12 @@ def main(argv=None):
     minutes = len(audio) / SR / 60
     kw_path = keywords_file(words, pathlib.Path("/tmp/eval_keywords.txt"))
 
-    print(f"{args.wav}: {minutes:.1f} min, {len(labels)} labelled keywords, boost {args.boost}")
+    print(f"{args.wav}: {minutes:.1f} min, {len(labels)} labelled keywords, "
+          f"boost {args.boost}, mode {args.mode}")
     best = None
     for thr in args.thresholds:
-        dets = debounce(detect(audio, kw_path, thr, args.boost), args.debounce)
+        run = detect_vad if args.mode == "vad" else detect
+        dets = debounce(run(audio, kw_path, thr, args.boost), args.debounce)
         res = score(labels, dets, args.tolerance)
         said = sum(r["said"] for r in res.values())
         hit = sum(r["hit"] for r in res.values())

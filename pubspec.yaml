@@ -67,6 +67,7 @@ flutter:
     - assets/kws/decoder.int8.onnx
     - assets/kws/joiner.int8.onnx
     - assets/kws/tokens.txt
+    - assets/kws/silero_vad.onnx
 
   # To add assets to your application, add an assets section, like this:
   # assets:

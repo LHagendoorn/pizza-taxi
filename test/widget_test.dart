@@ -6,9 +6,12 @@ import 'package:pizza_taxi/spike/spike_screen.dart';
 
 void main() {
   testWidgets('shows heard keywords and drops quick repeats', (tester) async {
+    tester.view.physicalSize = const Size(1080, 4000);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
     final fake = FakeKeywordDetector();
     await tester.pumpWidget(MaterialApp(
-      home: SpikeScreen(detectorFactory: (_, _, _) => fake),
+      home: SpikeScreen(detectorFactory: (_, _, _, _) => fake),
     ));
 
     await tester.tap(find.byKey(const Key('listen')));
@@ -23,11 +26,6 @@ void main() {
 
     expect(find.text('TAXI: 1'), findsOneWidget);
     expect(find.text('PIZZA: 1'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('repeat, not counted'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
     expect(find.text('repeat, not counted'), findsOneWidget);
   });
 }

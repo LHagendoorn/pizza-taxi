@@ -6,7 +6,7 @@ Spec and plan: [Voice score keeper: spec and work plan](https://claude.ai/artifa
 
 ## Status: keyword test (task 0.1)
 
-The app is currently a test screen. Pick words, press **Start listening**, and shout. It shows every word it heard, a count per word, and repeats it ignored (the same word within 1.5 seconds counts once). Use the sliders to make it hear more easily (lower threshold, higher boost) or more strictly.
+The app is currently a test screen. Pick words, press **Start listening**, and shout. It shows every word it heard, a count per word, and repeats it ignored (the same word within 1.5 seconds counts once). Use the sliders to make it hear more easily (lower threshold, higher boost) or more strictly. **Listen per phrase** (on by default) checks each shout separately after a short pause; turning it off uses one long stream, which heard fewer keywords in tests.
 
 What to try:
 1. In a quiet room, say each word 10 times. Count how many the app shows.
@@ -30,4 +30,11 @@ python3 tool/tokenize_keywords.py TAXI PIZZA         # tokens for lib/kws/keywor
 python3 tool/eval_kws.py rec.wav labels.csv --keywords TAXI PIZZA UNDO
 ```
 
-`eval_kws.py` replays a 16-bit WAV through the same model and reports, per threshold, how many labelled words were heard, missed, and falsely heard. Labels are `seconds,KEYWORD` lines. `make_synthetic_clip.py` builds the synthetic sample in `tool/testdata`, which CI uses as a regression check.
+`eval_kws.py` replays a 16-bit WAV through the same model and reports, per threshold, how many labelled words were heard, missed, and falsely heard. Labels are `seconds,KEYWORD` lines. `--mode vad` (default) matches the app's "listen per phrase"; `--mode stream` matches it switched off. `make_synthetic_clip.py` builds synthetic clips from Piper voices (many speakers, optional court echo and ball clicks); the one in `tool/testdata` is CI's regression check.
+
+### What the synthetic tests showed (Dec 2026)
+
+- Single words in quiet, 24 per word, 3 voice models with many speakers: Taxi 23/24, Pizza 21/24, Undo 16/24. The only false alarm in 136 other words: "pizzeria" heard as Pizza.
+- Background hiss hurts Pizza most (its "zz" is a hiss-like sound). Noise removal and per-word boosting did not help.
+- Court-like clip (echo, ball clicks, 72 keywords): listening per phrase heard 65%, one long stream 50%.
+- A bigger general speech model (en-20M, 45 MB) was worse at single shouted words.
