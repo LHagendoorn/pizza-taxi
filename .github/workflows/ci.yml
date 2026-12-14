@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  app:
+    name: Analyze, test and build APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.3
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pizza-taxi-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  keyword-eval:
+    name: Keyword spotting on the sample clip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r tool/requirements.txt
+      # Regression check only: the clip is a synthetic voice, not a real court.
+      - run: >
+          python tool/eval_kws.py tool/testdata/synthetic.wav tool/testdata/synthetic.csv
+          --keywords TAXI PIZZA UNDO --thresholds 0.05 0.1 0.15 0.2 0.25
+          --min-recall 0.6 --max-false-per-10min 1
