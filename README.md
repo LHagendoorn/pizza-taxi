@@ -8,6 +8,10 @@ Spec and plan: [Voice score keeper: spec and work plan](https://claude.ai/artifa
 
 The app is currently a test screen. Pick words, press **Start listening**, and shout. It shows every word it heard, a count per word, and repeats it ignored (the same word within 1.5 seconds counts once). Use the sliders to make it hear more easily (lower threshold, higher boost) or more strictly. **Listen per phrase** (on by default) checks each shout separately after a short pause; turning it off uses one long stream, which heard fewer keywords in tests.
 
+**Record audio to share** (on by default) keeps what the microphone hears, up to 10 minutes. After **Stop**, tap **Share recording** to send the WAV and a list of the words the app detected. The level meter shows how loud the microphone hears you and whether it hears a voice at all.
+
+**Advanced settings** has the detector knobs: threshold, boost, listen per phrase, voice sensitivity, wind filter (cuts rumble below 150 Hz), level match (boosts quiet shouts up to 30x), and microphone mode (default: voice recognition with the phone's auto gain).
+
 What to try:
 1. In a quiet room, say each word 10 times. Count how many the app shows.
 2. On the court during a real game, with the phone at the side. Note misses and words it heard that nobody said.
@@ -38,3 +42,4 @@ python3 tool/eval_kws.py rec.wav labels.csv --keywords TAXI PIZZA UNDO
 - Background hiss hurts Pizza most (its "zz" is a hiss-like sound). Noise removal and per-word boosting did not help.
 - Court-like clip (echo, ball clicks, 72 keywords): listening per phrase heard 65%, one long stream 50%.
 - A bigger general speech model (en-20M, 45 MB) was worse at single shouted words.
+- Outdoors (Dec 16): a voice 6x quieter (from across a court) was heard 48% with the old settings and 68% with the new defaults (voice sensitivity 0.35, wind filter, level match). Wind alone near the phone was fine (60%). A distant voice plus strong wind fell to 7 to 19% whatever the settings; that needs a real recording to tune.

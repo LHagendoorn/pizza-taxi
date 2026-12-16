@@ -24,6 +24,7 @@ import wave
 import numpy as np
 import sentencepiece
 import sherpa_onnx
+from scipy.signal import lfilter
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KWS = ROOT / "assets/kws"
@@ -90,14 +91,33 @@ def detect(audio, kw_path, threshold, boost):
     return hits
 
 
-def detect_vad(audio, kw_path, threshold, boost):
+def high_pass(x, cutoff=150.0):
+    """Same 2nd-order Butterworth high-pass as the app's wind filter."""
+    w0 = 2 * np.pi * cutoff / SR
+    alpha = np.sin(w0) / (2 * np.sqrt(0.5))
+    c = np.cos(w0)
+    a0 = 1 + alpha
+    b = np.array([(1 + c) / 2, -(1 + c), (1 + c) / 2]) / a0
+    a = np.array([1.0, -2 * c / a0, (1 - alpha) / a0])
+    return lfilter(b, a, x).astype(np.float32)
+
+
+def normalize_peak(x, target=0.5, max_gain=30.0):
+    peak = float(np.abs(x).max()) if len(x) else 0.0
+    if peak == 0:
+        return x
+    return (x * min(target / peak, max_gain)).astype(np.float32)
+
+
+def detect_vad(audio, kw_path, threshold, boost, vad_threshold=0.35, normalize=True):
     """A fresh, padded stream per speech segment, like the app's default."""
     spotter = make_spotter(kw_path, threshold, boost)
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = str(KWS / "silero_vad.onnx")
+    cfg.silero_vad.threshold = vad_threshold
     cfg.silero_vad.min_silence_duration = 0.25
     cfg.silero_vad.min_speech_duration = 0.1
-    cfg.silero_vad.max_speech_duration = 5.0
+    cfg.silero_vad.max_speech_duration = 3.0
     cfg.sample_rate = SR
     vad = sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
     pad_before, pad_after = np.zeros(SR // 2, np.float32), np.zeros(SR, np.float32)
@@ -106,6 +126,8 @@ def detect_vad(audio, kw_path, threshold, boost):
     def spot(seg):
         x = np.asarray(seg.samples, np.float32)
         end = (seg.start + len(x)) / SR
+        if normalize:
+            x = normalize_peak(x)
         stream = spotter.create_stream()
         stream.accept_waveform(SR, np.concatenate([pad_before, x, pad_after]))
         stream.input_finished()
@@ -166,6 +188,9 @@ def main(argv=None):
     p.add_argument("--debounce", type=float, default=1.5)
     p.add_argument("--mode", choices=["vad", "stream"], default="vad",
                    help="vad: per speech segment (app default); stream: one long stream")
+    p.add_argument("--vad-threshold", type=float, default=0.35, help="voice sensitivity (app default 0.35)")
+    p.add_argument("--no-high-pass", action="store_true", help="turn off the wind filter")
+    p.add_argument("--no-normalize", action="store_true", help="turn off level matching")
     p.add_argument("--max-false-per-10min", type=float, default=None,
                    help="exit with an error if the best threshold has more false detections than this")
     p.add_argument("--min-recall", type=float, default=None,
@@ -174,6 +199,8 @@ def main(argv=None):
 
     words = [w.upper() for w in args.keywords]
     audio = read_wav(args.wav)
+    if not args.no_high_pass:
+        audio = high_pass(audio)
     labels = [l for l in read_labels(args.labels) if l[1] in words]
     minutes = len(audio) / SR / 60
     kw_path = keywords_file(words, pathlib.Path("/tmp/eval_keywords.txt"))
@@ -182,8 +209,11 @@ def main(argv=None):
           f"boost {args.boost}, mode {args.mode}")
     best = None
     for thr in args.thresholds:
-        run = detect_vad if args.mode == "vad" else detect
-        dets = debounce(run(audio, kw_path, thr, args.boost), args.debounce)
+        if args.mode == "vad":
+            raw = detect_vad(audio, kw_path, thr, args.boost, args.vad_threshold, not args.no_normalize)
+        else:
+            raw = detect(audio, kw_path, thr, args.boost)
+        dets = debounce(raw, args.debounce)
         res = score(labels, dets, args.tolerance)
         said = sum(r["said"] for r in res.values())
         hit = sum(r["hit"] for r in res.values())

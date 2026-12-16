@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
+import 'audio_frontend.dart';
 import 'keyword_detector.dart';
 import 'keyword_event.dart';
 import 'keywords.dart';
@@ -26,6 +27,25 @@ const _modelFiles = [
 final _padBefore = Float32List(_sampleRate ~/ 2);
 final _padAfter = Float32List(_sampleRate);
 
+/// How the phone's microphone is opened.
+class MicSettings {
+  const MicSettings({
+    this.source = AndroidAudioSource.voiceRecognition,
+    this.autoGain = true,
+    this.noiseSuppress = false,
+  });
+
+  /// Android audio source. `voiceRecognition` is tuned for speech at a
+  /// distance; `unprocessed` is the raw microphone.
+  final AndroidAudioSource source;
+
+  /// Let the phone raise the level of quiet, distant voices.
+  final bool autoGain;
+
+  /// The phone's own noise suppression. Can also remove parts of shouts.
+  final bool noiseSuppress;
+}
+
 /// On-device keyword spotting with sherpa-onnx and the microphone.
 class SherpaKeywordDetector implements KeywordDetector {
   SherpaKeywordDetector({
@@ -33,6 +53,10 @@ class SherpaKeywordDetector implements KeywordDetector {
     this.threshold = 0.25,
     this.boost = 1.0,
     this.useVad = true,
+    this.vadThreshold = 0.35,
+    this.highPass = true,
+    this.normalize = true,
+    this.mic = const MicSettings(),
   });
 
   /// Words to listen for.
@@ -50,8 +74,22 @@ class SherpaKeywordDetector implements KeywordDetector {
   /// keeps the keyword model idle during silence.
   final bool useVad;
 
+  /// Voice detector sensitivity, 0 to 1. Lower notices quieter voices.
+  final double vadThreshold;
+
+  /// Remove wind rumble below 150 Hz.
+  final bool highPass;
+
+  /// Bring each speech segment to the same loudness before spotting.
+  final bool normalize;
+
+  /// How the microphone is opened.
+  final MicSettings mic;
+
   final _events = StreamController<KeywordEvent>.broadcast();
+  final _frames = StreamController<AudioFrame>.broadcast();
   final _recorder = AudioRecorder();
+  final _filter = HighPassFilter();
   sherpa.KeywordSpotter? _spotter;
   sherpa.OnlineStream? _stream;
   sherpa.VoiceActivityDetector? _vad;
@@ -60,6 +98,9 @@ class SherpaKeywordDetector implements KeywordDetector {
 
   @override
   Stream<KeywordEvent> get events => _events.stream;
+
+  @override
+  Stream<AudioFrame> get frames => _frames.stream;
 
   Future<void> _init() async {
     if (_spotter != null) return;
@@ -95,9 +136,12 @@ class SherpaKeywordDetector implements KeywordDetector {
         config: sherpa.VadModelConfig(
           sileroVad: sherpa.SileroVadModelConfig(
             model: paths['silero_vad.onnx']!,
+            threshold: vadThreshold,
             minSilenceDuration: 0.25,
             minSpeechDuration: 0.1,
-            maxSpeechDuration: 5.0,
+            // Wind can keep the detector "on"; cut long segments so a shout
+            // is still spotted within a few seconds.
+            maxSpeechDuration: 3.0,
           ),
           sampleRate: _sampleRate,
           debug: false,
@@ -115,40 +159,50 @@ class SherpaKeywordDetector implements KeywordDetector {
       throw StateError('Microphone permission was not granted');
     }
     final audio = await _recorder.startStream(
-      const RecordConfig(
+      RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: _sampleRate,
         numChannels: 1,
+        autoGain: mic.autoGain,
+        noiseSuppress: mic.noiseSuppress,
+        androidConfig: AndroidRecordConfig(audioSource: mic.source),
       ),
     );
     _audioSub = audio.listen(_onAudio);
   }
 
   void _onAudio(Uint8List bytes) {
-    final samples = pcm16ToFloat32(bytes);
+    final raw = pcm16ToFloat32(bytes);
+    final samples = highPass ? _filter.process(raw) : raw;
     final vad = _vad;
     if (vad == null) {
       _spot(_stream!, samples);
-      return;
-    }
-    // Silero VAD takes windows of exactly 512 samples.
-    _vadBuffer.addAll(samples);
-    while (_vadBuffer.length >= 512) {
-      vad.acceptWaveform(Float32List.fromList(_vadBuffer.sublist(0, 512)));
-      _vadBuffer.removeRange(0, 512);
-      while (!vad.isEmpty()) {
-        _spotSegment(vad.front().samples);
-        vad.pop();
+    } else {
+      // Silero VAD takes windows of exactly 512 samples.
+      _vadBuffer.addAll(samples);
+      while (_vadBuffer.length >= 512) {
+        vad.acceptWaveform(Float32List.fromList(_vadBuffer.sublist(0, 512)));
+        _vadBuffer.removeRange(0, 512);
+        while (!vad.isEmpty()) {
+          _spotSegment(vad.front().samples);
+          vad.pop();
+        }
       }
     }
+    _frames.add(AudioFrame(
+      raw,
+      peakDb: peakDbfs(raw),
+      speech: vad?.isDetected() ?? false,
+    ));
   }
 
   /// Runs one speech segment through a fresh stream, padded with silence.
   void _spotSegment(Float32List segment) {
     final stream = _spotter!.createStream();
     try {
+      final x = normalize ? normalizePeak(segment) : segment;
       stream.acceptWaveform(samples: _padBefore, sampleRate: _sampleRate);
-      stream.acceptWaveform(samples: segment, sampleRate: _sampleRate);
+      stream.acceptWaveform(samples: x, sampleRate: _sampleRate);
       stream.acceptWaveform(samples: _padAfter, sampleRate: _sampleRate);
       stream.inputFinished();
       _spot(stream, null);
@@ -183,6 +237,7 @@ class SherpaKeywordDetector implements KeywordDetector {
     }
     _vad?.reset();
     _vadBuffer.clear();
+    _filter.reset();
   }
 
   @override
@@ -196,6 +251,7 @@ class SherpaKeywordDetector implements KeywordDetector {
     _stream = null;
     _spotter = null;
     await _events.close();
+    await _frames.close();
   }
 }
 

@@ -70,6 +70,18 @@ def court_echo(x, rng):
     return (y / (np.abs(y).max() + 1e-9) * np.abs(x).max()).astype(np.float32)
 
 
+def wind_noise(n, level, rng):
+    """Gusty rumble: low-passed noise (mostly below ~300 Hz) with slow gusts."""
+    from scipy.signal import butter, lfilter
+    b, a = butter(2, 300 / (SR / 2))
+    rumble = lfilter(b, a, rng.normal(0, 1, n))
+    b, a = butter(1, 0.5 / (SR / 2))  # gusts every few seconds
+    gust = np.abs(lfilter(b, a, rng.normal(0, 1, n)))
+    gust = 0.3 + gust / (gust.max() + 1e-9)
+    w = rumble * gust
+    return (w / (np.abs(w).max() + 1e-9) * level * 3).astype(np.float32)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--voice", action="append", required=True, help="DIR[:espeak-lang], repeatable")
@@ -79,6 +91,10 @@ def main():
     p.add_argument("--noise", type=float, default=0.02)
     p.add_argument("--echo", action="store_true", help="add court-like reverb")
     p.add_argument("--clicks", action="store_true", help="add ball-hit and shoe clicks")
+    p.add_argument("--wind", type=float, default=0.0,
+                   help="gusty low-frequency wind noise level, e.g. 0.05 (outdoors)")
+    p.add_argument("--distance", type=float, default=1.0,
+                   help="divide speech level by this (voice from across a court: 5 to 15)")
     p.add_argument("--out", required=True, help="path prefix; writes PREFIX.wav and PREFIX.csv")
     a = p.parse_args()
 
@@ -93,7 +109,7 @@ def main():
         w = pool[rng.integers(len(pool))]
         v = voices[rng.integers(len(voices))]
         speech = v.say(w, int(rng.integers(v.speakers)), float(rng.choice([0.8, 1.0, 1.2])))
-        speech *= rng.uniform(0.3, 1.0)
+        speech *= rng.uniform(0.3, 1.0) / a.distance
         t += len(gap) / SR
         if w in keywords:
             labels.append((round(t, 2), w.upper()))
@@ -107,6 +123,8 @@ def main():
         for _ in range(int(len(x) / SR * 1.5)):
             i = int(rng.integers(len(x) - 400))
             x[i:i + 400] += rng.normal(0, rng.uniform(0.1, 0.5), 400) * np.exp(-np.arange(400) / 60)
+    if a.wind:
+        x += wind_noise(len(x), a.wind, rng)
     x += rng.normal(0, a.noise, len(x)).astype(np.float32)
     pcm = (np.clip(x, -1, 1) * 32767).astype(np.int16)
 

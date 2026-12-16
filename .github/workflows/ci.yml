@@ -43,3 +43,7 @@ jobs:
           python tool/eval_kws.py tool/testdata/synthetic.wav tool/testdata/synthetic.csv
           --keywords TAXI PIZZA UNDO --thresholds 0.05 0.1 0.15 0.2 0.25
           --min-recall 0.5 --max-false-per-10min 1
+      - run: >
+          python tool/eval_kws.py tool/testdata/distant.wav tool/testdata/distant.csv
+          --keywords TAXI PIZZA UNDO --thresholds 0.1 0.2
+          --min-recall 0.6 --max-false-per-10min 1
